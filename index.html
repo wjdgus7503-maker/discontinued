@@ -127,6 +127,7 @@ main{flex:1;padding:12px 14px 24px}
 .q-chip.active{background:var(--indigo);border-color:var(--indigo);color:#fff}
 .card-foot{display:flex;gap:8px;margin-top:10px;align-items:center;flex-wrap:wrap}
 .match-btn{border:1.5px solid #10B981;background:#ECFDF5;color:#047857;border-radius:12px;padding:10px 11px;font-size:13px;font-weight:800;white-space:nowrap}
+.match-btn.on{background:#10B981;border-color:#059669;color:#fff}
 .match-btn:active{background:#D1FAE5}
 .check-toggle{flex:1;border:1.5px solid #CBD5E1;background:#fff;color:#475569;border-radius:12px;padding:10px 8px;font-size:14px;font-weight:800}
 .check-toggle.on{background:var(--green-soft);border-color:#86EFAC;color:#15803D}
@@ -878,7 +879,9 @@ main{flex:1;padding:12px 14px 24px}
     h.push('<button type="button" class="check-toggle' + (checked ? ' on' : '') + '" data-action="toggle-checked" data-row="' + it.rowNum + '">' +
            (checked ? '✓ 셀메이트 단종기입' : '셀메이트 단종기입') + '</button>');
     if (FLOOR_NO[it.floor]) {
-      h.push('<button type="button" class="match-btn" data-action="stock-match" data-row="' + it.rowNum + '">재고 일치</button>');
+      var mOn = d.stockMatched === true;
+      h.push('<button type="button" class="match-btn' + (mOn ? ' on' : '') + '" data-action="stock-match" data-row="' + it.rowNum + '">' +
+             (mOn ? '✓ 재고 일치' : '재고 일치') + '</button>');
     }
     h.push('<button type="button" class="save-btn" id="saveCheck-' + it.rowNum + '" data-action="save-check" data-row="' + it.rowNum + '">저장</button>');
     h.push('</div></article>');
@@ -1201,29 +1204,53 @@ main{flex:1;padding:12px 14px 24px}
     var d = state.drafts[rowNum];
     if (!it || !d) return;
     var payload = { action: 'updateItem', rowNum: rowNum };
+    var matchChanged = !!FLOOR_NO[it.floor] && ((d.stockMatched === true) !== (it.stockMatched === true));
     if (String(d.actualQty == null ? '' : d.actualQty).trim() !== String(it.actualQty == null ? '' : it.actualQty).trim()) {
       payload.actualQty = String(d.actualQty == null ? '' : d.actualQty).trim();
     }
     if (String(d.note == null ? '' : d.note).trim() !== String(it.note == null ? '' : it.note).trim()) {
       payload.note = String(d.note == null ? '' : d.note).trim();
     }
-    if (!hasOwn(payload, 'actualQty') && !hasOwn(payload, 'note')) {
+    if (!hasOwn(payload, 'actualQty') && !hasOwn(payload, 'note') && !matchChanged) {
       showToast('변경된 내용이 없습니다.', '');
       return;
     }
     var prev = snapshotItem(it);
+    var prevMatch = it.stockMatched === true;
+    var wantMatch = d.stockMatched === true;
+    var hasItemUpdate = hasOwn(payload, 'actualQty') || hasOwn(payload, 'note');
     if (hasOwn(payload, 'actualQty')) it.actualQty = payload.actualQty;
     if (hasOwn(payload, 'note')) it.note = payload.note;
-    renderActive();
 
-    apiPost(payload).then(function (res) {
-      if (!res || res.ok !== true) throw new Error((res && res.error) ? res.error : '서버 오류');
-      applyServerItem(res.item);
+    var chain = Promise.resolve();
+    if (hasItemUpdate) {
+      chain = chain.then(function () {
+        return apiPost(payload).then(function (res) {
+          if (!res || res.ok !== true) throw new Error((res && res.error) ? res.error : '서버 오류');
+          applyServerItem(res.item);
+        });
+      });
+    }
+    if (matchChanged) {
+      chain = chain.then(function () {
+        return apiPost({ action: 'setStockMatched', rowNum: rowNum, matched: wantMatch }).then(function (res) {
+          if (!res || res.ok !== true) throw new Error((res && res.error) ? res.error : '재고 일치 저장 실패');
+          it.stockMatched = wantMatch;
+          if (state.drafts[rowNum]) state.drafts[rowNum].stockMatched = wantMatch;
+        });
+      });
+    }
+    chain.then(function () {
       renderAll();
-      showToast('저장 완료 · ' + describePayload(payload), 'success');
+      var parts = [];
+      if (hasItemUpdate) parts.push(describePayload(payload));
+      if (matchChanged) parts.push((it.floor || '') + ' 탭 재고 일치 ' + (wantMatch ? '체크' : '해제'));
+      showToast('저장 완료 · ' + parts.join(' + '), 'success');
     }).catch(function (err) {
       restoreItem(it, prev);
+      it.stockMatched = prevMatch;
       state.drafts[rowNum] = draftFromItem(prev);
+      state.drafts[rowNum].stockMatched = prevMatch;
       renderAll();
       showToast('저장하지 못했습니다. ' + errorText(err), 'error');
     });
@@ -1263,29 +1290,11 @@ main{flex:1;padding:12px 14px 24px}
   }
 
   function markStockMatched(rowNum) {
-    if (!apiReady()) return;
     var it = findItem(rowNum);
     if (!it) return;
-    if (state.saving['m' + rowNum]) return;
-    state.saving['m' + rowNum] = true;
-    var prev = it.stockMatched === true;
-    it.stockMatched = true;
+    var d = draftOf(it);
+    d.stockMatched = !(d.stockMatched === true);
     renderCheck();
-    apiPost({ action: 'setStockMatched', rowNum: rowNum, matched: true }).then(function (res) {
-      delete state.saving['m' + rowNum];
-      if (!res || !res.ok) {
-        it.stockMatched = prev;
-        renderCheck();
-        showToast((res && res.error) ? res.error : '재고 일치 저장 실패', 'error');
-        return;
-      }
-      showToast('재고 일치 완료 · ' + (res.floor || it.floor) + ' 탭 체크됨', 'success');
-    }).catch(function (err) {
-      delete state.saving['m' + rowNum];
-      it.stockMatched = prev;
-      renderCheck();
-      showToast('저장 실패: ' + errMsg(err), 'error');
-    });
   }
 
   function toggleChecked(rowNum) {
@@ -1367,6 +1376,7 @@ main{flex:1;padding:12px 14px 24px}
       actualQty: it.actualQty == null ? '' : String(it.actualQty),
       note: it.note == null ? '' : String(it.note),
       location: it.location == null ? '' : String(it.location),
+      stockMatched: it.stockMatched === true,
       sellQty: it.sellQty == null ? '' : String(it.sellQty)
     };
   }
