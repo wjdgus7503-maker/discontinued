@@ -1279,7 +1279,7 @@ main{flex:1;padding:12px 14px 24px}
         showToast((res && res.error) ? res.error : '재고 일치 저장 실패', 'error');
         return;
       }
-      showToast('재고 일치 완료 · ' + (res.floor || it.floor) + ' 탭 J열 = TRUE', 'success');
+      showToast('재고 일치 완료 · ' + (res.floor || it.floor) + ' 탭 체크됨', 'success');
     }).catch(function (err) {
       delete state.saving['m' + rowNum];
       it.stockMatched = prev;
